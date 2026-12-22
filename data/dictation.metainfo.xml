@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="addon">
+  <id>com.oculusdesktop.panel.dictation</id>
+  <extends>com.oculusdesktop.wingpanel</extends>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <compulsory_for_desktop>Pantheon</compulsory_for_desktop>
+
+  <icon type="stock">audio-input-microphone</icon>
+  <name>Dictation Indicator</name>
+  <summary>See when dictation is listening, and start or stop it from the panel</summary>
+  <description>
+    <p>Shows the state of dictation (Myna) in the panel: ready, listening with the input level, working, or failed. Appears only while dictation is turned on.</p>
+  </description>
+
+  <url type="bugtracker">https://github.com/oculus-desktop/os-image/issues</url>
+  <url type="help">https://oculusdesktop.com/help</url>
+  <url type="homepage">https://oculusdesktop.com/</url>
+
+  <developer id="com.oculusdesktop">
+    <name>Oculus Desktop Project</name>
+  </developer>
+  <project_group>Oculus Desktop</project_group>
+
+  <releases>
+    <release version="27.0" date="2026-12-22" urgency="medium">
+      <description>
+        <p>Part of Oculus Desktop 27.0.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -1,0 +1,100 @@
+/*
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * SPDX-FileCopyrightText: 2026 Oculus Desktop Project
+ */
+
+public class Dictation.Widgets.PopoverWidget : Gtk.Box {
+    public signal void close_requested ();
+
+    private Gtk.Label state_label;
+    private Gtk.LevelBar level_bar;
+    private Gtk.Button toggle_button;
+    private unowned Service service;
+
+    construct {
+        service = Service.get_default ();
+
+        state_label = new Gtk.Label ("") {
+            halign = START,
+            wrap = true,
+            xalign = 0,
+            max_width_chars = 32
+        };
+        state_label.add_css_class (Granite.STYLE_CLASS_H4_LABEL);
+
+        level_bar = new Gtk.LevelBar.for_interval (0, 1) {
+            visible = false
+        };
+
+        toggle_button = new Gtk.Button ();
+        toggle_button.clicked.connect (() => {
+            service.toggle.begin ();
+            close_requested ();
+        });
+
+        var settings_button = new Gtk.Button.with_label (_("Dictation Settings…")) {
+            halign = START
+        };
+        settings_button.add_css_class (Granite.STYLE_CLASS_FLAT);
+        settings_button.clicked.connect (() => {
+            try {
+                AppInfo.launch_default_for_uri ("settings://input/keyboard/dictation", null);
+            } catch (Error e) {
+                warning ("Could not open the dictation settings: %s", e.message);
+            }
+            close_requested ();
+        });
+
+        orientation = VERTICAL;
+        spacing = 6;
+        margin_top = 12;
+        margin_bottom = 6;
+        margin_start = 12;
+        margin_end = 12;
+        width_request = 240;
+        append (state_label);
+        append (level_bar);
+        append (toggle_button);
+        append (new Gtk.Separator (HORIZONTAL));
+        append (settings_button);
+
+        service.notify.connect (update);
+        update ();
+    }
+
+    private void update () {
+        var state = service.state;
+        state_label.label = state_text (state, service.status_message);
+
+        level_bar.visible = state == "recording";
+        // Speech sits low on the 0 to 1 scale; this keeps normal speaking volume in the upper half
+        level_bar.value = (service.level * 6).clamp (0, 1);
+
+        var active = state == "loading" || state == "recording" || state == "transcribing" || state == "finalizing";
+        toggle_button.label = active ? _("Stop Dictation") : _("Start Dictation");
+        toggle_button.sensitive = state != "transcribing" && state != "finalizing";
+        if (active) {
+            toggle_button.remove_css_class (Granite.CssClass.SUGGESTED);
+        } else {
+            toggle_button.add_css_class (Granite.CssClass.SUGGESTED);
+        }
+    }
+
+    public static string state_text (string state, string message) {
+        switch (state) {
+            case "loading":
+                return _("Loading the speech model…");
+            case "recording":
+                return _("Listening…");
+            case "transcribing":
+                return _("Transcribing…");
+            case "finalizing":
+                return _("Finishing…");
+            case "notice":
+            case "error":
+                return message != "" ? message : _("Dictation had a problem");
+            default:
+                return _("Dictation is ready");
+        }
+    }
+}
