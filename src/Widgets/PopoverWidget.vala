@@ -32,10 +32,11 @@ public class Dictation.Widgets.PopoverWidget : Gtk.Box {
             close_requested ();
         });
 
-        var settings_button = new Gtk.Button.with_label (_("Dictation Settings…")) {
-            halign = START
+        // The standard row, as the sound, power and bluetooth indicators use, so it highlights on hover and press
+        var settings_button = new Wingpanel.PopoverMenuItem () {
+            text = _("Dictation Settings…"),
+            margin_bottom = 3
         };
-        settings_button.add_css_class (Granite.STYLE_CLASS_FLAT);
         settings_button.clicked.connect (() => {
             try {
                 AppInfo.launch_default_for_uri ("settings://input/keyboard/dictation", null);
@@ -45,17 +46,21 @@ public class Dictation.Widgets.PopoverWidget : Gtk.Box {
             close_requested ();
         });
 
+        var content = new Gtk.Box (VERTICAL, 6) {
+            margin_start = 12,
+            margin_end = 12
+        };
+        content.append (state_label);
+        content.append (level_bar);
+        content.append (toggle_button);
+
         orientation = VERTICAL;
         spacing = 6;
         margin_top = 12;
-        margin_bottom = 6;
-        margin_start = 12;
-        margin_end = 12;
+        margin_bottom = 0;
         width_request = 240;
-        append (state_label);
-        append (level_bar);
-        append (toggle_button);
-        append (new Gtk.Separator (HORIZONTAL));
+        append (content);
+        append (new Gtk.Separator (HORIZONTAL) { margin_top = 3 });
         append (settings_button);
 
         service.notify.connect (update);
