@@ -91,6 +91,40 @@ class Daemon {
     }
 }
 
+// The appearance settings Granite asks for at start, which the private bus has nobody else to answer
+[DBus (name = "org.freedesktop.portal.Settings")]
+public class FakePortal : Object {
+    public Variant read (string name_space, string key) throws DBusError, IOError {
+        // No preference: a colour out of range for the accent, zero for the rest
+        var value = key == "accent-color"
+            ? new Variant ("(ddd)", -1.0, -1.0, -1.0)
+            : new Variant.uint32 (0);
+        return new Variant.variant (value);
+    }
+}
+
+// Answers on its own thread, because Granite calls it synchronously
+static void serve_portal (AsyncQueue<string> ready) {
+    var context = new MainContext ();
+    context.push_thread_default ();
+    try {
+        var connection = new DBusConnection.for_address_sync (
+            BusType.SESSION.get_address_sync (),
+            DBusConnectionFlags.AUTHENTICATION_CLIENT | DBusConnectionFlags.MESSAGE_BUS_CONNECTION
+        );
+        connection.register_object ("/org/freedesktop/portal/desktop", new FakePortal ());
+        connection.call_sync (
+            "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName",
+            new Variant ("(su)", "org.freedesktop.portal.Desktop", 0), null, DBusCallFlags.NONE, -1
+        );
+    } catch (Error e) {
+        error (e.message);
+    }
+    ready.push ("ready");
+    // Until the process ends
+    new MainLoop (context).run ();
+}
+
 delegate bool Condition ();
 
 static void wait_for (Condition condition) {
@@ -127,8 +161,48 @@ static void state_texts () {
     assert_cmpstr (Dictation.Widgets.PopoverWidget.state_text ("notice", ""), EQ, "Dictation had a problem");
 }
 
-static void follows_the_daemon () {
-    var indicator = new Dictation.Indicator ();
+// Each indicator case gets a daemon to start and an indicator of its own, and leaves the service as it found it: with
+// no daemon
+static Daemon? fake;
+static Dictation.Indicator? indicator;
+
+static void set_up_indicator (void* fixture) {
+    indicator = new Dictation.Indicator ();
+}
+
+static void start_daemon () {
+    fake = new Daemon ();
+    wait_for (() => indicator.visible);
+}
+
+static void stop_daemon () {
+    fake.quit ();
+    fake = null;
+}
+
+static void tear_down_indicator (void* fixture) {
+    if (fake != null) {
+        stop_daemon ();
+    }
+    wait_for (() => !Dictation.Service.get_default ().running);
+    indicator = null;
+}
+
+static Dictation.Widgets.PopoverWidget? settings_popover;
+static string? launch_log;
+
+static void set_up_popover (void* fixture) {
+    launch_log = Environment.get_variable ("MYNA_TEST_LAUNCH_LOG");
+    FileUtils.unlink (launch_log);
+    settings_popover = new Dictation.Widgets.PopoverWidget ();
+}
+
+static void tear_down_popover (void* fixture) {
+    FileUtils.unlink (launch_log);
+    settings_popover = null;
+}
+
+static void follows_the_daemon (void* fixture) {
     var icon = (Gtk.Image) indicator.get_display_widget ();
     var popover = (Dictation.Widgets.PopoverWidget) indicator.get_widget ();
     var label = (Gtk.Label) find (popover, typeof (Gtk.Label));
@@ -139,13 +213,12 @@ static void follows_the_daemon () {
 
     assert_false (indicator.visible);
 
-    var daemon = new Daemon ();
-    wait_for (() => indicator.visible);
-    assert_cmpint (AtomicInt.get (ref daemon.myna.clients), EQ, 1);
+    start_daemon ();
+    assert_cmpint (AtomicInt.get (ref fake.myna.clients), EQ, 1);
     assert_cmpstr (button.label, EQ, "Start Dictation");
     assert_true (button.has_css_class (Granite.CssClass.SUGGESTED));
 
-    daemon.publish ("recording", "", 0.1);
+    fake.publish ("recording", "", 0.1);
     wait_for (() => label.label == "Listening…");
     assert_true (level.visible);
     assert_cmpfloat_with_epsilon (level.value, 0.6, 0.001);
@@ -156,44 +229,42 @@ static void follows_the_daemon () {
     assert_false (button.has_css_class (Granite.CssClass.SUGGESTED));
 
     // Loud speech stays on the scale
-    daemon.publish ("recording", "", 0.9);
+    fake.publish ("recording", "", 0.9);
     wait_for (() => level.value == 1.0);
 
-    daemon.publish ("transcribing");
+    fake.publish ("transcribing");
     wait_for (() => label.label == "Transcribing…");
     assert_false (level.visible);
     assert_false (button.sensitive);
     assert_false (icon.has_css_class (Granite.CssClass.ERROR));
     assert_cmpstr (((ThemedIcon) icon.gicon).names[0], EQ, "audio-input-microphone-medium-symbolic");
 
-    daemon.publish ("error", "No microphone");
+    fake.publish ("error", "No microphone");
     wait_for (() => label.label == "No microphone");
     assert_cmpstr (((ThemedIcon) icon.gicon).names[0], EQ, "microphone-sensitivity-muted-symbolic");
     assert_true (button.sensitive);
 
-    daemon.publish ("idle");
+    fake.publish ("idle");
     wait_for (() => label.label == "Dictation is ready");
     assert_cmpstr (((ThemedIcon) icon.gicon).names[0], EQ, "audio-input-microphone-low-symbolic");
 
     button.clicked ();
     assert_cmpint (closed, EQ, 1);
-    wait_for (() => AtomicInt.get (ref daemon.myna.toggles) == 1);
+    wait_for (() => AtomicInt.get (ref fake.myna.toggles) == 1);
 
-    daemon.publish ("recording", "", 0.1);
+    fake.publish ("recording", "", 0.1);
     wait_for (() => level.visible);
-    daemon.quit ();
+    stop_daemon ();
     wait_for (() => !indicator.visible);
     assert_cmpstr (label.label, EQ, "Dictation is ready");
     assert_false (level.visible);
 }
 
-static void settings_link () {
-    var popover = new Dictation.Widgets.PopoverWidget ();
+static void settings_link (void* fixture) {
+    var popover = settings_popover;
     int closed = 0;
     popover.close_requested.connect (() => closed++);
 
-    var log = Environment.get_variable ("MYNA_TEST_LAUNCH_LOG");
-    FileUtils.unlink (log);
     var item = (Wingpanel.PopoverMenuItem) find (popover, typeof (Wingpanel.PopoverMenuItem));
     item.clicked ();
     assert_cmpint (closed, EQ, 1);
@@ -201,7 +272,7 @@ static void settings_link () {
     string contents = "";
     wait_for (() => {
         try {
-            return FileUtils.get_contents (log, out contents) && contents.has_suffix ("\n");
+            return FileUtils.get_contents (launch_log, out contents) && contents.has_suffix ("\n");
         } catch (FileError e) {
             return false;
         }
@@ -240,7 +311,28 @@ public static int main (string[] args) {
         error (e.message);
     }
 
+    // A bus of the test's own, so the stand-in daemon never meets a real one. GTestDBus clears the display and the
+    // runtime folder along with the bus address.
+    string?[] saved = {};
+    string[] keep = { "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR" };
+    foreach (unowned var name in keep) {
+        saved += Environment.get_variable (name);
+    }
+    var bus = new TestDBus (TestDBusFlags.NONE);
+    bus.up ();
+    for (int i = 0; i < keep.length; i++) {
+        if (saved[i] != null) {
+            Environment.set_variable (keep[i], saved[i], true);
+        }
+    }
+    // It doubles as the system bus, so nothing reaches a real one
+    Environment.set_variable ("DBUS_SYSTEM_BUS_ADDRESS", bus.get_bus_address (), true);
+    var portal_ready = new AsyncQueue<string> ();
+    new Thread<void> ("portal", () => serve_portal (portal_ready));
+    portal_ready.pop ();
+
     if (!Gtk.init_check ()) {
+        bus.stop ();
         return 77;
     }
 
@@ -248,8 +340,21 @@ public static int main (string[] args) {
     Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
     Granite.init ();
     Test.add_func ("/popover/state-texts", state_texts);
-    Test.add_func ("/indicator/follows-daemon", follows_the_daemon);
-    Test.add_func ("/popover/settings-link", settings_link);
+    var indicator_suite = new TestSuite ("indicator-with-daemon");
+    indicator_suite.add (new TestCase ("follows-daemon", set_up_indicator, follows_the_daemon, tear_down_indicator));
+    TestSuite.get_root ().add_suite ((owned) indicator_suite);
+    var link_suite = new TestSuite ("popover-links");
+    link_suite.add (new TestCase ("settings-link", set_up_popover, settings_link, tear_down_popover));
+    TestSuite.get_root ().add_suite ((owned) link_suite);
     Test.add_func ("/indicator/session-only", only_in_the_session);
-    return Test.run ();
+    var result = Test.run ();
+    // The shared connections would end the process when the bus goes
+    try {
+        Bus.get_sync (BusType.SESSION).exit_on_close = false;
+        Bus.get_sync (BusType.SYSTEM).exit_on_close = false;
+    } catch (IOError e) {
+        error ("%s", e.message);
+    }
+    bus.stop ();
+    return result;
 }
