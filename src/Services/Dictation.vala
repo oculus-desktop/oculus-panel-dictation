@@ -5,8 +5,8 @@
 
 [DBus (name = "com.canonical.Myna.Dictation")]
 public interface Dictation.Daemon : Object {
-    public abstract void toggle () throws DBusError, IOError;
-    public abstract uint register_client () throws DBusError, IOError;
+    public abstract async void toggle () throws DBusError, IOError;
+    public abstract async uint register_client () throws DBusError, IOError;
     public abstract string state { owned get; }
     public abstract string status_message { owned get; }
     public abstract double audio_rms { get; }
@@ -29,6 +29,8 @@ public class Dictation.Service : Object {
 
     private Daemon? daemon = null;
     private uint watch_id = 0;
+    // Bumped when the daemon appears or leaves: what was asked of an earlier one no longer counts
+    private uint owner_change = 0;
 
     private static Service? instance = null;
     public static unowned Service get_default () {
@@ -47,14 +49,28 @@ public class Dictation.Service : Object {
     }
 
     private async void attach (DBusConnection connection) {
+        var asked = ++owner_change;
         try {
-            daemon = yield connection.get_proxy<Daemon> (BUS_NAME, OBJECT_PATH, DBusProxyFlags.NONE);
+            var proxy = yield connection.get_proxy<Daemon> (BUS_NAME, OBJECT_PATH, DBusProxyFlags.NONE);
+            if (asked != owner_change) {
+                return;
+            }
+
             // A registered client tells Myna that something else shows its state, so it does not fall back to notifications
-            daemon.register_client ();
+            yield proxy.register_client ();
+            if (asked != owner_change) {
+                return;
+            }
+
+            daemon = proxy;
             ((DBusProxy) daemon).g_properties_changed.connect (() => read ());
             read ();
             running = true;
         } catch (Error e) {
+            if (asked != owner_change) {
+                return;
+            }
+
             warning ("Could not reach the dictation daemon: %s", e.message);
             daemon = null;
             running = false;
@@ -62,6 +78,7 @@ public class Dictation.Service : Object {
     }
 
     private void on_vanished (DBusConnection connection, string name) {
+        owner_change++;
         daemon = null;
         running = false;
         state = "idle";
@@ -83,7 +100,7 @@ public class Dictation.Service : Object {
             return;
         }
         try {
-            daemon.toggle ();
+            yield daemon.toggle ();
         } catch (Error e) {
             warning ("Could not toggle dictation: %s", e.message);
         }

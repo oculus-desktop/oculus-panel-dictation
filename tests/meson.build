@@ -8,6 +8,7 @@ test_env.set('MYNA_TEST_LAUNCH_LOG', meson.current_build_dir() / 'launched')
 test('indicator', executable(
         'test-indicator',
         'IndicatorTest.vala',
+        'Stall.vala',
         src / 'Indicator.vala',
         src / 'Services' / 'Dictation.vala',
         src / 'Widgets' / 'PopoverWidget.vala',

@@ -64,10 +64,15 @@ public class Dictation.Widgets.PopoverWidget : Gtk.Box {
         append (settings_button);
 
         service.notify.connect (update);
-        update ();
+        map.connect (update);
     }
 
+    // Only while shown: a closed popover is brought up to date when it opens
     private void update () {
+        if (!get_mapped ()) {
+            return;
+        }
+
         var state = service.state;
         state_label.label = state_text (state, service.status_message);
 

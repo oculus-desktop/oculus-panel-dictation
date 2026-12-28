@@ -6,6 +6,9 @@ public class FakeMyna : Object {
     public int toggles = 0;
     [DBus (visible = false)]
     public int clients = 0;
+    /* How long each call takes, as when Myna is busy loading its model */
+    [DBus (visible = false)]
+    public int delay_ms = 0;
 
     public string state { owned get; set; default = "idle"; }
     public string status_message { owned get; set; default = ""; }
@@ -14,10 +17,12 @@ public class FakeMyna : Object {
     public string last_error { owned get; set; default = ""; }
 
     public void toggle () throws DBusError, IOError {
+        Thread.usleep (delay_ms * 1000);
         AtomicInt.inc (ref toggles);
     }
 
     public uint register_client () throws DBusError, IOError {
+        Thread.usleep (delay_ms * 1000);
         AtomicInt.inc (ref clients);
         return 1;
     }
@@ -31,7 +36,8 @@ class Daemon {
     private DBusConnection connection;
     private Thread<void> thread;
 
-    public Daemon () {
+    public Daemon (int delay_ms = 0) {
+        myna.delay_ms = delay_ms;
         loop = new MainLoop (context);
         var ready = new AsyncQueue<string> ();
         thread = new Thread<void> ("myna", () => {
@@ -54,6 +60,18 @@ class Daemon {
             context.pop_thread_default ();
         });
         ready.pop ();
+    }
+
+    // Gives up the name, as a daemon that quits does, while still answering what it was asked
+    public void drop_name () {
+        try {
+            connection.call_sync (
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ReleaseName",
+                new Variant ("(s)", Dictation.Service.BUS_NAME), null, DBusCallFlags.NONE, -1
+            );
+        } catch (Error e) {
+            error (e.message);
+        }
     }
 
     // Publishes a change the way Myna does, from its own thread
@@ -202,6 +220,63 @@ static void tear_down_popover (void* fixture) {
     settings_popover = null;
 }
 
+static Gtk.Window show (Gtk.Widget widget) {
+    var window = new Gtk.Window () { child = widget };
+    window.present ();
+    wait_for (() => widget.get_mapped ());
+    return window;
+}
+
+static void pass (uint ms) {
+    var until = get_monotonic_time () + ms * TimeSpan.MILLISECOND;
+    wait_for (() => get_monotonic_time () > until);
+}
+
+// A daemon that answers slowly never holds up the main loop, at sign-in or on the button
+static void slow_daemon (void* fixture) {
+    var popover = (Dictation.Widgets.PopoverWidget) indicator.get_widget ();
+    var window = show (popover);
+    var button = (Gtk.Button) find (popover, typeof (Gtk.Button));
+
+    var stall = new Test.Stall ();
+    fake = new Daemon (400);
+    wait_for (() => indicator.visible);
+    button.clicked ();
+    wait_for (() => AtomicInt.get (ref fake.myna.toggles) == 1);
+    assert_true (stall.finish (50) < Test.Stall.LIMIT_MS);
+    window.destroy ();
+}
+
+// A daemon that quits while being registered with is not shown when its answer arrives
+static void daemon_leaves_while_asked (void* fixture) {
+    fake = new Daemon (300);
+    pass (100);
+    fake.drop_name ();
+    pass (600);
+    assert_cmpint (AtomicInt.get (ref fake.myna.clients), EQ, 1);
+    assert_false (indicator.visible);
+    assert_false (Dictation.Service.get_default ().running);
+}
+
+// A popover nobody sees is left alone, and is up to date when shown
+static void closed_popover_waits (void* fixture) {
+    var popover = (Dictation.Widgets.PopoverWidget) indicator.get_widget ();
+    var label = (Gtk.Label) find (popover, typeof (Gtk.Label));
+    var level = (Gtk.LevelBar) find (popover, typeof (Gtk.LevelBar));
+    var service = Dictation.Service.get_default ();
+
+    start_daemon ();
+    fake.publish ("recording", "", 0.1);
+    wait_for (() => service.state == "recording");
+    assert_cmpstr (label.label, EQ, "");
+    assert_cmpfloat (level.value, EQ, 0);
+
+    var window = show (popover);
+    assert_cmpstr (label.label, EQ, "Listening…");
+    assert_cmpfloat_with_epsilon (level.value, 0.6, 0.001);
+    window.destroy ();
+}
+
 static void follows_the_daemon (void* fixture) {
     var icon = (Gtk.Image) indicator.get_display_widget ();
     var popover = (Dictation.Widgets.PopoverWidget) indicator.get_widget ();
@@ -210,6 +285,7 @@ static void follows_the_daemon (void* fixture) {
     var button = (Gtk.Button) find (popover, typeof (Gtk.Button));
     int closed = 0;
     popover.close_requested.connect (() => closed++);
+    var window = show (popover);
 
     assert_false (indicator.visible);
 
@@ -258,6 +334,7 @@ static void follows_the_daemon (void* fixture) {
     wait_for (() => !indicator.visible);
     assert_cmpstr (label.label, EQ, "Dictation is ready");
     assert_false (level.visible);
+    window.destroy ();
 }
 
 static void settings_link (void* fixture) {
@@ -304,6 +381,8 @@ static void fake_settings_app () throws Error {
     );
 }
 
+static TestDBus bus;
+
 public static int main (string[] args) {
     try {
         fake_settings_app ();
@@ -318,7 +397,8 @@ public static int main (string[] args) {
     foreach (unowned var name in keep) {
         saved += Environment.get_variable (name);
     }
-    var bus = new TestDBus (TestDBusFlags.NONE);
+    // Kept until the process ends: disposing of a TestDBus waits half a minute for the shared connections
+    bus = new TestDBus (TestDBusFlags.NONE);
     bus.up ();
     for (int i = 0; i < keep.length; i++) {
         if (saved[i] != null) {
@@ -336,18 +416,23 @@ public static int main (string[] args) {
         return 77;
     }
 
-    Test.init (ref args);
+    GLib.Test.init (ref args);
     Log.set_always_fatal (LogLevelFlags.LEVEL_ERROR | LogLevelFlags.LEVEL_CRITICAL);
     Granite.init ();
-    Test.add_func ("/popover/state-texts", state_texts);
+    GLib.Test.add_func ("/popover/state-texts", state_texts);
     var indicator_suite = new TestSuite ("indicator-with-daemon");
     indicator_suite.add (new TestCase ("follows-daemon", set_up_indicator, follows_the_daemon, tear_down_indicator));
+    indicator_suite.add (new TestCase ("closed-popover-waits", set_up_indicator, closed_popover_waits,
+                                       tear_down_indicator));
+    indicator_suite.add (new TestCase ("slow-daemon", set_up_indicator, slow_daemon, tear_down_indicator));
+    indicator_suite.add (new TestCase ("daemon-leaves-while-asked", set_up_indicator, daemon_leaves_while_asked,
+                                       tear_down_indicator));
     TestSuite.get_root ().add_suite ((owned) indicator_suite);
     var link_suite = new TestSuite ("popover-links");
     link_suite.add (new TestCase ("settings-link", set_up_popover, settings_link, tear_down_popover));
     TestSuite.get_root ().add_suite ((owned) link_suite);
-    Test.add_func ("/indicator/session-only", only_in_the_session);
-    var result = Test.run ();
+    GLib.Test.add_func ("/indicator/session-only", only_in_the_session);
+    var result = GLib.Test.run ();
     // The shared connections would end the process when the bus goes
     try {
         Bus.get_sync (BusType.SESSION).exit_on_close = false;
