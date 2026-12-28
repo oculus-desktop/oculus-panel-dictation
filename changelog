@@ -1,0 +1,16 @@
+* Mon Dec 28 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-5
+- perf: call the dictation service asynchronously
+
+* Sat Dec 26 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-4
+- tests: use GLib fixtures and a private bus of their own
+
+* Fri Dec 25 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-3
+- ci: release from a green main
+- test: cover the dictation indicator against a fake Myna; run tests in CI
+
+* Thu Dec 24 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-2
+- The settings link uses the standard popover menu item, with a hover highlight
+
+* Tue Dec 22 2026 Oculus Desktop <noreply@oculus-desktop.invalid> - 27.0-1
+- Initial package
+
