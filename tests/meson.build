@@ -18,7 +18,7 @@ test('indicator', executable(
             dependency('gio-2.0'),
             dependency('gobject-2.0'),
             dependency('gmodule-2.0'),
-            dependency('granite-7'),
+            dependency('granite-9'),
             dependency('gtk4'),
             wingpanel_dep
         ],

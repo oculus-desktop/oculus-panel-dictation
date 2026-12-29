@@ -20,7 +20,7 @@ public class Dictation.Widgets.PopoverWidget : Gtk.Box {
             xalign = 0,
             max_width_chars = 32
         };
-        state_label.add_css_class (Granite.STYLE_CLASS_H4_LABEL);
+        state_label.add_css_class ("title-4");
 
         level_bar = new Gtk.LevelBar.for_interval (0, 1) {
             visible = false
